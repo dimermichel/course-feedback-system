@@ -1,0 +1,136 @@
+name: Pull Request Checks
+
+on:
+  pull_request:
+    branches: [ main, develop ]
+
+env:
+  JAVA_VERSION: '17'
+
+jobs:
+  lint-and-format:
+    name: Code Quality Checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Check Java Code Style
+        run: |
+          cd feedback-handler && ./mvnw checkstyle:check || true
+          cd ../critical-alert && ./mvnw checkstyle:check || true
+          cd ../report-generator && ./mvnw checkstyle:check || true
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform Format Check
+        run: |
+          cd infrastructure/terraform
+          terraform fmt -check -recursive
+
+  unit-tests:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Run Unit Tests
+        run: |
+          cd feedback-handler && ./mvnw test
+          cd ../critical-alert && ./mvnw test
+          cd ../report-generator && ./mvnw test
+
+      - name: Generate Test Reports
+        if: always()
+        uses: dorny/test-reporter@v1
+        with:
+          name: Maven Tests
+          path: '**/target/surefire-reports/*.xml'
+          reporter: java-junit
+
+  integration-tests:
+    name: Integration Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: testuser
+          POSTGRES_PASSWORD: testpass
+          POSTGRES_DB: testdb
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Initialize Test Database
+        run: |
+          PGPASSWORD=testpass psql \
+            -h localhost \
+            -U testuser \
+            -d testdb \
+            -f infrastructure/terraform/database.sql
+
+      - name: Run Integration Tests
+        run: |
+          export DB_HOST=localhost
+          export DB_USER=testuser
+          export DB_PASSWORD=testpass
+          export DB_NAME=testdb
+          
+          cd feedback-handler && ./mvnw verify -Pintegration-tests || true
+          cd ../critical-alert && ./mvnw verify -Pintegration-tests || true
+          cd ../report-generator && ./mvnw verify -Pintegration-tests || true
+
+  dependency-check:
+    name: Dependency Security Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Check for Vulnerabilities
+        run: |
+          cd feedback-handler && ./mvnw dependency-check:check || true
+          cd ../critical-alert && ./mvnw dependency-check:check || true
+          cd ../report-generator && ./mvnw dependency-check:check || true

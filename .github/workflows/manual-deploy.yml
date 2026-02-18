@@ -1,0 +1,81 @@
+name: Manual Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        type: choice
+        options:
+          - development
+          - production
+      skip_tests:
+        description: 'Skip tests'
+        required: false
+        type: boolean
+        default: false
+
+env:
+  AWS_REGION: us-east-1
+  JAVA_VERSION: '17'
+
+jobs:
+  manual-deploy:
+    name: Manual Deploy to ${{ github.event.inputs.environment }}
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Build Lambda Functions
+        run: |
+          cd feedback-handler && ./mvnw clean package -DskipTests
+          cd ../critical-alert && ./mvnw clean package -DskipTests
+          cd ../report-generator && ./mvnw clean package -DskipTests
+
+      - name: Run Tests
+        if: ${{ !github.event.inputs.skip_tests }}
+        run: |
+          cd feedback-handler && ./mvnw test
+          cd ../critical-alert && ./mvnw test
+          cd ../report-generator && ./mvnw test
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.6.0
+          terraform_wrapper: false
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Deploy
+        run: |
+          cd infrastructure/terraform
+          terraform init
+          terraform apply \
+            -var="aws_region=${{ env.AWS_REGION }}" \
+            -var="admin_email=${{ secrets.ADMIN_EMAIL }}" \
+            -var="db_password=${{ secrets.DB_PASSWORD }}" \
+            -var="environment=${{ github.event.inputs.environment }}" \
+            -auto-approve
+
+      - name: Output Results
+        run: |
+          cd infrastructure/terraform
+          echo "API Gateway URL: $(terraform output -raw api_gateway_url)"
+          echo "Database Endpoint: $(terraform output -raw database_endpoint)"
